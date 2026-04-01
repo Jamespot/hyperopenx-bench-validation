@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Validation - Deploiement PHP sur SlapOS</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Arial, sans-serif;
+            color: #222;
+            line-height: 1.65;
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 40px 30px;
+        }
+        h1 {
+            font-size: 1.6em;
+            border-bottom: 2px solid #333;
+            padding-bottom: 8px;
+            margin-bottom: 6px;
+        }
+        .subtitle {
+            color: #555;
+            margin-bottom: 30px;
+        }
+        h2 {
+            font-size: 1.2em;
+            margin: 35px 0 12px;
+            color: #1a1a1a;
+        }
+        h3 {
+            font-size: 1em;
+            margin: 20px 0 8px;
+            color: #333;
+        }
+        p, li { margin-bottom: 8px; }
+        ul, ol { padding-left: 22px; }
+
+        pre {
+            background: #f2f2f2;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 12px 14px;
+            overflow-x: auto;
+            font-size: 0.88em;
+            line-height: 1.5;
+            margin: 10px 0 14px;
+            font-family: 'SF Mono', 'Consolas', 'Liberation Mono', monospace;
+        }
+        code {
+            background: #eee;
+            padding: 1px 5px;
+            border-radius: 3px;
+            font-size: 0.9em;
+        }
+        pre code { background: none; padding: 0; }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 12px 0 18px;
+            font-size: 0.95em;
+        }
+        th, td {
+            padding: 8px 12px;
+            text-align: left;
+            border: 1px solid #ccc;
+        }
+        th { background: #e8e8e8; font-weight: 600; }
+
+        .ok { color: #1a7f37; font-weight: 600; }
+        .ko { color: #c0392b; font-weight: 600; }
+        .wip { color: #b5740d; font-weight: 600; }
+
+        .note {
+            background: #f7f7f0;
+            border-left: 3px solid #999;
+            padding: 10px 14px;
+            margin: 14px 0;
+            font-size: 0.93em;
+        }
+
+        .file-block {
+            background: #f6f6f6;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 12px 16px;
+            font-family: monospace;
+            font-size: 0.9em;
+            line-height: 1.7;
+            margin: 10px 0;
+        }
+
+        hr { border: none; border-top: 1px solid #ddd; margin: 30px 0; }
+
+        footer {
+            margin-top: 40px;
+            padding-top: 15px;
+            border-top: 1px solid #ddd;
+            color: #777;
+            font-size: 0.85em;
+        }
+        a { color: #2563a8; }
+    </style>
+</head>
+<body>
+
+<h1>Validation du deploiement d'une application PHP sur SlapOS</h1>
+<p class="subtitle">Projet HyperOpenX &mdash; Jamespot &mdash; 30 mars 2026</p>
+
+<h2>Contexte</h2>
+<p>On cherche a valider qu'il est possible de deployer une application PHP sur un noeud SlapOS gere via Rapid.space. Pour ca, on part d'une appli PHP minimale (un simple "Hello World") et on deroule tout le processus : ecriture des profils SlapOS, tests en local et sur le serveur, puis deploiement reel via l'interface Rapid.space.</p>
+
+<h2>Environnement</h2>
+<table>
+    <tr><th>Element</th><th>Detail</th></tr>
+    <tr><td>Poste de dev</td><td>macOS, PHP 8.4.14</td></tr>
+    <tr><td>Serveur cible</td><td>Ubuntu 20.04, <code>51.158.62.64</code>, PHP 7.4.3</td></tr>
+    <tr><td>SlapOS</td><td>v1.14.0 &mdash; noeud COMP-4314 enregistre sur slap.vifib.com</td></tr>
+    <tr><td>Depot du code</td><td><a href="https://github.com/Jamespot/hyperopenx-php-app-validation">github.com/Jamespot/hyperopenx-php-app-validation</a></td></tr>
+</table>
+
+<p>Le serveur heberge deja une instance MariaDB/ProxySQL avec Nginx. On a 10 partitions disponibles (<code>/srv/slapgrid/slappart0</code> a <code>slappart9</code>), dont une occupee par cette instance existante.</p>
+
+<hr>
+
+<h2>1. L'application PHP</h2>
+
+<p>Rien de sophistique : un <code>index.php</code> qui renvoie du texte. L'objectif n'est pas de tester une appli complexe mais de valider la chaine de deploiement.</p>
+
+<pre><code>&lt;?php
+echo "Hello, SlapOS!";</code></pre>
+
+<p>On la sert avec le serveur integre de PHP (<code>php -S</code>), ce qui evite de configurer Apache ou Nginx pour ce premier test.</p>
+
+<h2>2. Les profils SlapOS</h2>
+
+<p>Pour que SlapOS sache installer et lancer l'appli, il faut deux fichiers de config au format Buildout.</p>
+
+<h3>software.cfg &mdash; le profil logiciel</h3>
+<p>Il decrit ce qu'il faut installer. On etend le stack SlapOS officiel (v1.0.262), on cree le fichier PHP, et on telecharge le profil d'instance depuis le depot Git.</p>
+
+<pre><code>[buildout]
+extends =
+  https://lab.nexedi.com/nexedi/slapos/raw/1.0.262/stack/slapos.cfg
+
+parts = app-code instance-cfg
+
+[app-code]
+recipe = plone.recipe.command
+command = mkdir -p ${buildout:parts-directory}/app && \
+  echo '&lt;?php echo "Hello, SlapOS!";' > ${buildout:parts-directory}/app/index.php
+stop-on-error = true
+
+[instance-cfg]
+recipe = slapos.recipe.build:download
+url = https://raw.githubusercontent.com/Jamespot/hyperopenx-php-app-validation/main/instance.cfg.in
+destination = ${buildout:directory}/instance.cfg</code></pre>
+
+<h3>instance.cfg.in &mdash; le profil d'instance</h3>
+<p>Il configure le lancement concret de l'appli dans une partition SlapOS : repertoires de travail, wrapper pour le serveur PHP, et publication de l'URL d'acces.</p>
+
+<pre><code>[buildout]
+parts = directories app-service publish-connection-parameter
+
+[directories]
+recipe = slapos.cookbook:makedirectory
+var = ${buildout:directory}/var
+etc = ${buildout:directory}/etc
+log = ${buildout:directory}/var/log
+
+[app-service]
+recipe = slapos.cookbook:wrapper
+command-line = php -S ${:host}:${:port} -t ${buildout:parts-directory}/app
+wrapper-path = ${directories:etc}/run-php
+host = ${slap-network-information:global-ipv6}
+port = 8080
+
+[publish-connection-parameter]
+recipe = slapos.cookbook:publish
+url = http://[${app-service:host}]:${app-service:port}</code></pre>
+
+<h3>check_php.py &mdash; la promise</h3>
+<p>Un script de monitoring qui verifie periodiquement que le serveur PHP repond. SlapOS l'execute automatiquement et peut relancer le service en cas de defaillance.</p>
+
+<pre><code>from slapos.grid.promise.generic import GenericPromise
+import socket
+
+class RunPromise(GenericPromise):
+    def sense(self):
+        host = self.getConfig('host')
+        port = int(self.getConfig('port'))
+        try:
+            with socket.create_connection((host, port), timeout=5):
+                self.logger.info(f"PHP app running on {host}:{port}.")
+        except Exception as e:
+            self.logger.error(f"Error connecting to PHP app: {e}")
+
+    def anomaly(self):
+        return self._anomaly(result_count=3, failure_amount=3)</code></pre>
+
+<hr>
+
+<h2>3. Test en local (macOS)</h2>
+
+<p>Avant d'envoyer quoi que ce soit sur le serveur, on verifie que l'appli tourne :</p>
+
+<pre><code>$ cd php-app && php -S 0.0.0.0:8080
+[Mon Mar 30 17:58:12 2026] PHP 8.4.14 Development Server (http://0.0.0.0:8080) started
+
+$ curl http://0.0.0.0:8080/index.php
+Hello, SlapOS!</code></pre>
+
+<p>Ca fonctionne, on passe a la suite.</p>
+
+<h2>4. Test sur le serveur distant</h2>
+
+<p>On se connecte en SSH sur <code>51.158.62.64</code>. Le noeud SlapOS est actif (on le voit avec <code>slapos node status</code>, tous les services sont RUNNING). Par contre PHP n'etait pas installe, on l'ajoute :</p>
+
+<pre><code>$ ssh ubuntu@51.158.62.64 "sudo apt-get install -y php-cli"
+Setting up php-cli (2:7.4+75) ...</code></pre>
+
+<p>On copie les fichiers et on lance :</p>
+
+<pre><code>$ scp -r php-app/* ubuntu@51.158.62.64:/tmp/php-app/
+
+$ ssh ubuntu@51.158.62.64 "cd /tmp/php-app && php -S 0.0.0.0:8080 &"
+$ ssh ubuntu@51.158.62.64 "curl -s http://localhost:8080/index.php"
+Hello, SlapOS!</code></pre>
+
+<p>L'appli repond correctement sur les deux environnements. Le code est valide, on peut passer au deploiement SlapOS.</p>
+
+<hr>
+
+<h2>5. Deploiement via Rapid.space</h2>
+
+<h3>Publication du code</h3>
+<p>Le <code>software.cfg</code> doit etre accessible par URL pour que le Master SlapOS puisse le distribuer aux noeuds. On cree un depot public sur GitHub :</p>
+
+<pre><code>$ gh repo create Jamespot/hyperopenx-php-app-validation --public
+$ git add -A && git commit -m "Initial SlapOS PHP app for validation"
+$ git push -u origin main</code></pre>
+
+<p>L'URL du Software Release devient :</p>
+<pre><code>https://raw.githubusercontent.com/Jamespot/hyperopenx-php-app-validation/main/software.cfg</code></pre>
+
+<h3>Parcours dans l'interface Rapid.space</h3>
+
+<p>Le deploiement passe par plusieurs etapes dans <a href="https://panel.rapid.space">panel.rapid.space</a> :</p>
+
+<ol>
+    <li><strong>Creer un Software Product</strong> &mdash; dans Project, "Add Software Product". On le nomme "PHP App Validation".</li>
+    <li><strong>Ajouter la Software Release</strong> &mdash; on colle l'URL GitHub du <code>software.cfg</code>.</li>
+    <li><strong>Creer une Allocation Supply</strong> &mdash; c'est l'etape qui associe le logiciel a un noeud physique. On selectionne notre Software Product et le noeud COMP-4314, puis on clique "Validate &amp; Supply".</li>
+    <li><strong>Attendre le build</strong> &mdash; le statut de la Software Release passe a "Building". Le noeud telecharge le <code>software.cfg</code>, resout les dependances et compile le tout.</li>
+    <li><strong>Demander une instance</strong> &mdash; une fois le build termine, on pourra creer une instance (Request Instance) qui lancera effectivement l'appli PHP dans une partition.</li>
+</ol>
+
+<div class="note">
+    A noter : il n'y a pas de Software Type a configurer pour cette appli simple. SlapOS utilise le type "default" par defaut.
+</div>
+
+<h3>Suivi du build</h3>
+
+<p>On peut suivre l'avancement de deux manieres :</p>
+
+<ul>
+    <li><strong>Cote Rapid.space</strong> : la Software Release affiche son statut (Building / Available / Error).</li>
+    <li><strong>En SSH sur le serveur</strong> : les commandes suivantes donnent le detail.</li>
+</ul>
+
+<table>
+    <tr><th>Ce qu'on veut</th><th>Commande</th></tr>
+    <tr><td>Forcer un build</td><td><code>sudo slapos node software --all --verbose</code></td></tr>
+    <tr><td>Log en direct</td><td><code>sudo tail -f /opt/slapos/log/slapos-node-software.log</code></td></tr>
+    <tr><td>Voir les erreurs</td><td><code>sudo grep -i error /opt/slapos/log/slapos-node-software.log</code></td></tr>
+    <tr><td>Etat des services</td><td><code>slapos node status</code></td></tr>
+</table>
+
+<p>Le repertoire de build de notre appli se trouve dans <code>/opt/slapgrid/76cff00eaf205f42bd956ad434dfcf3a/</code>.</p>
+
+<hr>
+
+<h2>6. Problemes rencontres</h2>
+
+<h3>Chemin relatif dans le extends</h3>
+<p>La premiere version du <code>software.cfg</code> contenait <code>extends = ../../component/php/buildout.cfg</code>. Ce chemin relatif fonctionne quand on est dans l'arborescence du depot SlapOS officiel, mais pas depuis un depot Git externe. Buildout essayait de telecharger <code>https://raw.githubusercontent.com/Jamespot/component/php/buildout.cfg</code>, qui n'existe evidemment pas.</p>
+<p><strong>Correction :</strong> on a remplace par une URL absolue vers le stack SlapOS officiel sur lab.nexedi.com.</p>
+
+<h3>Cache Buildout apres correction</h3>
+<p>Apres avoir pousse la correction sur GitHub, le noeud continuait a compiler avec l'ancien <code>software.cfg</code>. Le systeme de cache (local + Shacache) servait la version perimee.</p>
+<p><strong>Correction :</strong> suppression du repertoire de build (<code>sudo rm -rf /opt/slapgrid/76cff00eaf205f42bd956ad434dfcf3a</code>) pour forcer un nouveau telechargement.</p>
+
+<h3>Temps de build</h3>
+<p>En etendant <code>stack/slapos.cfg</code>, on herite de toutes les dependances du stack (patch, perl, python, etc.), ce qui allonge significativement le build. Pour une appli aussi simple, c'est surdimensionne. Une piste d'amelioration serait de creer un <code>software.cfg</code> minimal qui n'importe que les recipes strictement necessaires.</p>
+
+<hr>
+
+<h2>7. Bilan</h2>
+
+<table>
+    <tr><th>Etape</th><th>Resultat</th></tr>
+    <tr><td>Application PHP</td><td class="ok">OK</td></tr>
+    <tr><td>Profils SlapOS (software.cfg, instance.cfg.in, promise)</td><td class="ok">OK</td></tr>
+    <tr><td>Test local macOS</td><td class="ok">OK</td></tr>
+    <tr><td>Test serveur Ubuntu</td><td class="ok">OK</td></tr>
+    <tr><td>Depot Git public</td><td class="ok">OK</td></tr>
+    <tr><td>Software Product + Release dans Rapid.space</td><td class="ok">OK</td></tr>
+    <tr><td>Allocation Supply</td><td class="ok">OK</td></tr>
+    <tr><td>Build du Software Release</td><td class="wip">En cours</td></tr>
+    <tr><td>Instanciation</td><td class="wip">A faire</td></tr>
+    <tr><td>Validation acces HTTP</td><td class="wip">A faire</td></tr>
+</table>
+
+<p>Le processus de deploiement fonctionne jusqu'au build. Les etapes restantes (instanciation et validation de l'acces HTTP) seront documentees une fois la compilation terminee.</p>
+
+<hr>
+
+<footer>
+    Rapport redige le 30 mars 2026 dans le cadre du projet HyperOpenX (Jamespot).
+</footer>
+
+</body>
+</html>

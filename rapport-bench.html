@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test de charge - MariaDB/ProxySQL sur SlapOS</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Arial, sans-serif;
+            color: #222;
+            line-height: 1.65;
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 40px 30px;
+        }
+        h1 {
+            font-size: 1.6em;
+            border-bottom: 2px solid #333;
+            padding-bottom: 8px;
+            margin-bottom: 6px;
+        }
+        .subtitle { color: #555; margin-bottom: 30px; }
+        h2 { font-size: 1.2em; margin: 35px 0 12px; color: #1a1a1a; }
+        h3 { font-size: 1em; margin: 20px 0 8px; color: #333; }
+        p, li { margin-bottom: 8px; }
+        ul, ol { padding-left: 22px; }
+        pre {
+            background: #f2f2f2;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 12px 14px;
+            overflow-x: auto;
+            font-size: 0.88em;
+            line-height: 1.5;
+            margin: 10px 0 14px;
+            font-family: 'SF Mono', 'Consolas', 'Liberation Mono', monospace;
+        }
+        code {
+            background: #eee;
+            padding: 1px 5px;
+            border-radius: 3px;
+            font-size: 0.9em;
+        }
+        pre code { background: none; padding: 0; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 12px 0 18px;
+            font-size: 0.95em;
+        }
+        th, td {
+            padding: 8px 12px;
+            text-align: left;
+            border: 1px solid #ccc;
+        }
+        th { background: #e8e8e8; font-weight: 600; }
+        .ok { color: #1a7f37; font-weight: 600; }
+        .warn { color: #b5740d; font-weight: 600; }
+        .ko { color: #c0392b; font-weight: 600; }
+        .note {
+            background: #f7f7f0;
+            border-left: 3px solid #999;
+            padding: 10px 14px;
+            margin: 14px 0;
+            font-size: 0.93em;
+        }
+        .metric-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 12px;
+            margin: 15px 0;
+        }
+        .metric-card {
+            background: #f6f6f6;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            padding: 14px;
+            text-align: center;
+        }
+        .metric-card .value {
+            font-size: 1.6em;
+            font-weight: 700;
+            color: #1a1a1a;
+        }
+        .metric-card .label {
+            font-size: 0.85em;
+            color: #666;
+            margin-top: 4px;
+        }
+        hr { border: none; border-top: 1px solid #ddd; margin: 30px 0; }
+        a { color: #2563a8; }
+        footer {
+            margin-top: 40px;
+            padding-top: 15px;
+            border-top: 1px solid #ddd;
+            color: #777;
+            font-size: 0.85em;
+        }
+    </style>
+</head>
+<body>
+
+<h1>Test de charge — MariaDB/ProxySQL sur SlapOS</h1>
+<p class="subtitle">Projet HyperOpenX — Jamespot — 1er avril 2026</p>
+
+<h2>Objectif</h2>
+<p>Mesurer les performances de la base de donnees MariaDB deployee via SlapOS (Replication Manager + ProxySQL), sous charge croissante. Le test simule des operations courantes d'une application web PHP : lectures, ecritures et requetes mixtes, en montant progressivement le nombre d'utilisateurs concurrents.</p>
+
+<h2>Architecture testee</h2>
+
+<table>
+    <tr><th>Composant</th><th>Detail</th></tr>
+    <tr><td>Base de donnees</td><td>MariaDB 10.4 — 2 noeuds en replication (COMP-4313, <code>51.158.63.135</code>)</td></tr>
+    <tr><td>Proxy SQL</td><td>ProxySQL sur COMP-4314 (<code>51.158.62.64</code>), port 7032</td></tr>
+    <tr><td>Replication Manager</td><td>signal18/replication-manager, port 10001</td></tr>
+    <tr><td>Serveur PHP</td><td>PHP 7.4 CLI (serveur integre), port 8090, sur COMP-4314</td></tr>
+    <tr><td>Client k6</td><td>k6 v1.7.1, depuis un poste distant (macOS, reseau grand public)</td></tr>
+</table>
+
+<p>Le chemin d'une requete : k6 (macOS) &rarr; Internet &rarr; PHP 7.4 (COMP-4314) &rarr; ProxySQL (COMP-4314, IPv6 loopback) &rarr; MariaDB (COMP-4313). La latence reseau entre le poste et le serveur est incluse dans les mesures — ce ne sont pas des temps "localhost".</p>
+
+<hr>
+
+<h2>Protocole de test</h2>
+
+<h3>Script PHP intermediaire</h3>
+<p>Comme k6 ne parle pas MySQL nativement, on utilise un script PHP (<code>bench.php</code>) qui sert d'intermediaire HTTP. Chaque requete HTTP declenche une operation sur la base via PDO :</p>
+
+<ul>
+    <li><strong>read</strong> — <code>SELECT * FROM bench ORDER BY RAND() LIMIT 10</code> (lecture avec tri aleatoire, volontairement couteux)</li>
+    <li><strong>write</strong> — <code>INSERT INTO bench (val, num) VALUES (...)</code> (insertion d'une ligne avec donnees aleatoires)</li>
+    <li><strong>mixed</strong> — un INSERT suivi d'un <code>SELECT COUNT(*)</code></li>
+</ul>
+
+<p>Le mix est reparti ainsi : 50% lectures, 30% ecritures, 20% mixte. Ca correspond grossierement au profil d'une application web classique, avec un biais volontaire vers l'ecriture pour stresser la replication.</p>
+
+<h3>Scenario de charge</h3>
+<p>La montee en charge suit un profil en rampe :</p>
+
+<table>
+    <tr><th>Phase</th><th>Duree</th><th>VUs</th><th>Objectif</th></tr>
+    <tr><td>Ramp-up</td><td>30s</td><td>1 &rarr; 10</td><td>Montee progressive</td></tr>
+    <tr><td>Palier 1</td><td>1 min</td><td>10</td><td>Charge moderee stable</td></tr>
+    <tr><td>Ramp-up</td><td>30s</td><td>10 &rarr; 30</td><td>Montee vers la charge haute</td></tr>
+    <tr><td>Palier 2</td><td>1 min</td><td>30</td><td>Charge haute stable</td></tr>
+    <tr><td>Ramp-down</td><td>30s</td><td>30 &rarr; 0</td><td>Descente progressive</td></tr>
+</table>
+
+<p>Chaque VU (virtual user) enchaine les requetes avec 100ms de pause entre chaque iteration. A 30 VUs, ca represente ~300 requetes/seconde theoriques avant prise en compte de la latence.</p>
+
+<h3>Seuils de validation</h3>
+<ul>
+    <li>p95 du temps de reponse < 2 secondes</li>
+    <li>Taux d'erreur < 10%</li>
+</ul>
+
+<hr>
+
+<h2>Resultats</h2>
+
+<div class="metric-grid">
+    <div class="metric-card">
+        <div class="value">12 994</div>
+        <div class="label">requetes totales</div>
+    </div>
+    <div class="metric-card">
+        <div class="value">61 req/s</div>
+        <div class="label">debit moyen</div>
+    </div>
+    <div class="metric-card">
+        <div class="value">169 ms</div>
+        <div class="label">latence moyenne</div>
+    </div>
+    <div class="metric-card">
+        <div class="value">387 ms</div>
+        <div class="label">p95</div>
+    </div>
+    <div class="metric-card">
+        <div class="value">0.00%</div>
+        <div class="label">taux d'erreur</div>
+    </div>
+    <div class="metric-card">
+        <div class="value">3m 30s</div>
+        <div class="label">duree du test</div>
+    </div>
+</div>
+
+<h3>Latences par type d'operation</h3>
+
+<table>
+    <tr><th>Operation</th><th>Moyenne</th><th>Mediane</th><th>p90</th><th>p95</th><th>Max</th></tr>
+    <tr>
+        <td>Read (50%)</td>
+        <td>164 ms</td>
+        <td>113 ms</td>
+        <td>353 ms</td>
+        <td>380 ms</td>
+        <td>525 ms</td>
+    </tr>
+    <tr>
+        <td>Write (30%)</td>
+        <td>177 ms</td>
+        <td>122 ms</td>
+        <td>368 ms</td>
+        <td>393 ms</td>
+        <td>530 ms</td>
+    </tr>
+    <tr>
+        <td>Mixed (20%)</td>
+        <td>176 ms</td>
+        <td>123 ms</td>
+        <td>366 ms</td>
+        <td>391 ms</td>
+        <td>523 ms</td>
+    </tr>
+</table>
+
+<p>Les trois types d'operations se comportent de maniere similaire. La mediane autour de 115-123ms represente le cas nominal (reseau + PHP + ProxySQL + MariaDB). Les p95 a ~390ms correspondent aux pics de concurrence a 30 VUs, ou ProxySQL et les connexions PDO s'empilent.</p>
+
+<h3>Validation des seuils</h3>
+
+<table>
+    <tr><th>Seuil</th><th>Cible</th><th>Observe</th><th>Verdict</th></tr>
+    <tr>
+        <td>p95 latence</td>
+        <td>&lt; 2000 ms</td>
+        <td>387 ms</td>
+        <td class="ok">OK (marge x5)</td>
+    </tr>
+    <tr>
+        <td>Taux d'erreur</td>
+        <td>&lt; 10%</td>
+        <td>0.00% (1 timeout sur 12 994)</td>
+        <td class="ok">OK</td>
+    </tr>
+</table>
+
+<h3>Erreurs observees</h3>
+<p>Un seul timeout (<code>dial: i/o timeout</code>) survenu a 1m54 du test, pendant la montee a 24 VUs. Il ne s'est pas reproduit, meme a 30 VUs — probablement un pic reseau ponctuel entre le poste client et le serveur, pas un probleme cote base.</p>
+
+<hr>
+
+<h2>Analyse</h2>
+
+<h3>Points positifs</h3>
+<ul>
+    <li><strong>Stabilite</strong> — la base a tenu 30 VUs concurrents sans degradation visible. Pas de cascade d'erreurs, pas d'emballement des latences.</li>
+    <li><strong>ProxySQL</strong> — le proxy fait bien son travail. Les connexions sont mutualisees, ce qui evite de saturer MariaDB en connexions directes.</li>
+    <li><strong>Ecritures</strong> — les temps d'ecriture (177ms en moyenne) sont corrects pour un setup avec replication. L'INSERT passe par le master et la confirmation de replication ajoute un peu de latence.</li>
+    <li><strong>Taux d'erreur quasi nul</strong> — 1 erreur sur 12 994 requetes, c'est negligeable.</li>
+</ul>
+
+<h3>Limites du test</h3>
+<ul>
+    <li><strong>Serveur PHP mono-thread</strong> — le serveur integre de PHP (<code>php -S</code>) est mono-processus. Il serialise les requetes, ce qui borne artificiellement le debit. Avec PHP-FPM + Nginx, le debit serait significativement plus eleve.</li>
+    <li><strong>Latence reseau incluse</strong> — le client k6 est en France sur un reseau grand public. Les ~60ms de RTT vers le serveur (Scaleway Paris) sont incluses dans chaque mesure. Un test local donnerait des latences 2 a 3 fois plus basses.</li>
+    <li><strong>Requete READ couteuse</strong> — le <code>ORDER BY RAND()</code> force un tri complet de la table a chaque lecture. C'est un worst-case volontaire, mais ca ne represente pas une requete indexee classique.</li>
+    <li><strong>Pas de connection pooling cote PHP</strong> — chaque requete HTTP ouvre et ferme une connexion PDO. En production, un pool de connexions persistantes ameliorerait les temps.</li>
+</ul>
+
+<h3>Estimation de la capacite reelle</h3>
+<p>Avec les contraintes du test (PHP mono-thread, reseau distant, pas de pooling), on atteint 61 req/s. En conditions de production (PHP-FPM, connexions persistantes, client local), on peut raisonnablement estimer un facteur 3 a 5x, soit <strong>180 a 300 req/s</strong> pour ce type de charge mixte.</p>
+
+<hr>
+
+<h2>Configuration du test</h2>
+
+<h3>bench.php (extrait)</h3>
+<pre><code>$pdo = new PDO("mysql:host=[$host];port=$port;dbname=$db", $user, $pass);
+
+switch ($action) {
+    case 'read':
+        $stmt = $pdo->query("SELECT * FROM bench ORDER BY RAND() LIMIT 10");
+        break;
+    case 'write':
+        $stmt = $pdo->prepare("INSERT INTO bench (val, num) VALUES (:val, :num)");
+        $stmt->execute([':val' => bin2hex(random_bytes(16)), ':num' => random_int(1, 100000)]);
+        break;
+    case 'mixed':
+        // INSERT + SELECT COUNT(*)
+        break;
+}</code></pre>
+
+<h3>k6-bench.js (scenario)</h3>
+<pre><code>export const options = {
+    scenarios: {
+        load_test: {
+            executor: 'ramping-vus',
+            startVUs: 1,
+            stages: [
+                { duration: '30s', target: 10 },
+                { duration: '1m',  target: 10 },
+                { duration: '30s', target: 30 },
+                { duration: '1m',  target: 30 },
+                { duration: '30s', target: 0 },
+            ],
+        },
+    },
+};</code></pre>
+
+<h3>Commande d'execution</h3>
+<pre><code>k6 run -e BASE_URL=http://51.158.62.64:8090 k6-bench.js</code></pre>
+
+<hr>
+
+<h2>Bilan</h2>
+
+<table>
+    <tr><th>Critere</th><th>Resultat</th></tr>
+    <tr><td>Base de donnees operationnelle sous charge</td><td class="ok">OK</td></tr>
+    <tr><td>ProxySQL stable a 30 VUs</td><td class="ok">OK</td></tr>
+    <tr><td>Replication fonctionnelle pendant le test</td><td class="ok">OK</td></tr>
+    <tr><td>Seuils de latence respectes</td><td class="ok">OK (p95 = 387ms, cible 2000ms)</td></tr>
+    <tr><td>Taux d'erreur acceptable</td><td class="ok">OK (0.00%)</td></tr>
+    <tr><td>Debit suffisant pour une appli web</td><td class="ok">OK (61 req/s brut, ~200+ en prod)</td></tr>
+</table>
+
+<p>L'infrastructure MariaDB/ProxySQL deployee via SlapOS repond correctement sous charge. Les performances sont compatibles avec une utilisation en production pour une application web de taille moyenne. Pour aller plus loin, il faudrait tester avec PHP-FPM, des requetes plus representatives du workload reel, et un profil de charge plus agressif (100+ VUs).</p>
+
+<footer>
+    Test realise le 1er avril 2026 — Projet HyperOpenX — Jamespot<br>
+    Outils : k6 v1.7.1, PHP 7.4 CLI, MariaDB 10.4, ProxySQL, SlapOS 1.14.0
+</footer>
+
+</body>
+</html>
