@@ -359,7 +359,7 @@
 </table>
 
 <div class="note">
-    <strong>Conclusion :</strong> l'infrastructure SlapOS (MariaDB + ProxySQL + Replication Manager) encaisse la charge sans broncher. Le facteur limitant est exclusivement le serveur PHP mono-thread utilise pour ce test. En passant a PHP-FPM avec un nombre de workers adapte, les performances de la base de donnees ne seraient pas le goulot d'etranglement pour une application web de taille moyenne a grande.
+    <strong>Conclusion :</strong> L'infrastructure SlapOS (MariaDB, ProxySQL et Replication Manager) absorbe la charge de maniere stable et sans degradation notable. Le principal facteur limitant identifie reside exclusivement dans le serveur PHP utilise pour ce test, configure en mode mono-thread. La mise en oeuvre de PHP-FPM, avec un dimensionnement approprie du nombre de workers, permettrait de lever ce goulot d'etranglement. Dans ces conditions, la base de donnees ne constituerait pas un point de saturation pour une application web de taille moyenne a grande.
 </div>
 
 <footer>
