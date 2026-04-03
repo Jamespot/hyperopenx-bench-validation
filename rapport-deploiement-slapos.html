@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Déploiement d'une application PHP sur SlapOS — Rapport technique</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: 'Segoe UI', Arial, sans-serif;
+            color: #222;
+            line-height: 1.65;
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 40px 30px;
+        }
+        h1 {
+            font-size: 1.6em;
+            border-bottom: 2px solid #333;
+            padding-bottom: 8px;
+            margin-bottom: 6px;
+        }
+        .subtitle { color: #555; margin-bottom: 30px; }
+        h2 { font-size: 1.2em; margin: 35px 0 12px; color: #1a1a1a; }
+        h3 { font-size: 1em; margin: 20px 0 8px; color: #333; }
+        p, li { margin-bottom: 8px; }
+        ul, ol { padding-left: 22px; }
+        pre {
+            background: #f2f2f2;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            padding: 12px 14px;
+            overflow-x: auto;
+            font-size: 0.88em;
+            line-height: 1.5;
+            margin: 10px 0 14px;
+            font-family: 'SF Mono', 'Consolas', 'Liberation Mono', monospace;
+        }
+        code {
+            background: #eee;
+            padding: 1px 5px;
+            border-radius: 3px;
+            font-size: 0.9em;
+        }
+        pre code { background: none; padding: 0; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin: 12px 0 18px;
+            font-size: 0.95em;
+        }
+        th, td {
+            padding: 8px 12px;
+            text-align: left;
+            border: 1px solid #ccc;
+        }
+        th { background: #e8e8e8; font-weight: 600; }
+        .ok { color: #1a7f37; font-weight: 600; }
+        .ko { color: #c0392b; font-weight: 600; }
+        .warn { color: #b5740d; font-weight: 600; }
+        .note {
+            background: #f7f7f0;
+            border-left: 3px solid #999;
+            padding: 10px 14px;
+            margin: 14px 0;
+            font-size: 0.93em;
+        }
+        .piege {
+            background: #fff5f5;
+            border-left: 3px solid #c0392b;
+            padding: 12px 14px;
+            margin: 14px 0;
+            font-size: 0.93em;
+        }
+        .piege strong { color: #c0392b; }
+        .solution {
+            background: #f0f9f0;
+            border-left: 3px solid #1a7f37;
+            padding: 12px 14px;
+            margin: 14px 0;
+            font-size: 0.93em;
+        }
+        .solution strong { color: #1a7f37; }
+        hr { border: none; border-top: 1px solid #ddd; margin: 30px 0; }
+        a { color: #2563a8; }
+        footer {
+            margin-top: 40px;
+            padding-top: 15px;
+            border-top: 1px solid #ddd;
+            color: #777;
+            font-size: 0.85em;
+        }
+    </style>
+</head>
+<body>
+
+<h1>Déploiement d'une application PHP sur SlapOS</h1>
+<p class="subtitle">Rapport technique détaillé — Projet HyperOpenX — Jamespot — 1er avril 2026</p>
+
+<h2>1. Objectif</h2>
+
+<p>Ce document détaille le processus complet de déploiement d'une application PHP minimale sur l'infrastructure SlapOS, en passant par l'interface Rapid.space. Il recense les difficultés techniques rencontrées, les solutions apportées, et constitue un guide de référence pour tout futur déploiement d'application personnalisée sur SlapOS.</p>
+
+<p>L'application cible est volontairement simple — un fichier <code>index.php</code> renvoyant "Hello, SlapOS!" — afin d'isoler les problèmes liés à la plateforme de ceux liés à l'application elle-même.</p>
+
+<h2>2. Infrastructure</h2>
+
+<table>
+    <tr><th>Élément</th><th>Détail</th></tr>
+    <tr><td>Serveur cible</td><td>COMP-4313 — Ubuntu 20.04 — <code>51.158.63.135</code></td></tr>
+    <tr><td>SlapOS</td><td>v1.14.0 — Python 3.7.17 — Buildout 3.0.1+slapos007</td></tr>
+    <tr><td>SlapOS Master</td><td>slap.vifib.com</td></tr>
+    <tr><td>Interface de gestion</td><td>panel.rapid.space</td></tr>
+    <tr><td>Partition d'instance</td><td>slappart10</td></tr>
+    <tr><td>Dépôt du code</td><td><a href="https://github.com/Jamespot/hyperopenx-php-app-validation/tree/v3">github.com/Jamespot/hyperopenx-php-app-validation (branche v3)</a></td></tr>
+    <tr><td>Stack SlapOS</td><td>1.0.263 (seule version compatible avec le nœud)</td></tr>
+</table>
+
+<p>Le serveur héberge déjà plusieurs instances SlapOS : une base MariaDB avec Replication Manager (repman) et une instance Galène (visioconférence). L'application PHP a été déployée dans une partition libre (slappart10).</p>
+
+<hr>
+
+<h2>3. Architecture des fichiers SlapOS</h2>
+
+<p>Un déploiement SlapOS repose sur trois fichiers principaux, organisés en deux niveaux : le <em>build</em> (compilation du logiciel) et l'<em>instanciation</em> (création d'une instance dans une partition).</p>
+
+<h3>3.1. software.cfg — Profil logiciel</h3>
+
+<p>Ce fichier définit ce qui doit être installé sur le nœud. Il étend le stack SlapOS de base, déclare les dépendances, et prépare les templates d'instance via Jinja2.</p>
+
+<pre><code>[buildout]
+extends =
+  https://lab.nexedi.com/nexedi/slapos/raw/1.0.263/stack/slapos.cfg
+
+parts =
+  slapos-cookbook
+  instance-cfg
+  instance-php-cfg
+
+[instance-cfg]
+recipe = slapos.recipe.template:jinja2
+url = https://raw.githubusercontent.com/.../v3/instance.cfg.in
+output = ${buildout:directory}/instance.cfg
+context =
+  key instance_php instance-php-cfg:output
+
+[instance-php-cfg]
+recipe = slapos.recipe.template:jinja2
+url = https://raw.githubusercontent.com/.../v3/instance-php.cfg.in
+output = ${buildout:directory}/instance-php.cfg
+context =
+  section buildout buildout</code></pre>
+
+<div class="note">
+    <strong>Point clé :</strong> la part <code>slapos-cookbook</code> est indispensable. Sans elle, les recettes comme <code>slapos.cookbook:mkdirectory</code>, <code>slapos.cookbook:wrapper</code> ou <code>slapos.cookbook:publish</code> ne sont pas disponibles au moment de l'instanciation.
+</div>
+
+<h3>3.2. instance.cfg.in — Dispatcher d'instance</h3>
+
+<p>Ce fichier est le point d'entrée de l'instanciation. Il ne contient pas la logique métier mais joue le rôle de répartiteur (<em>dispatcher</em>) : il déclare les types d'instance disponibles via <code>switch-softwaretype</code> et délègue à un template Jinja2 spécifique.</p>
+
+<pre><code>[buildout]
+parts =
+  switch-softwaretype
+
+eggs-directory = {{ buildout['eggs-directory'] }}
+develop-eggs-directory = {{ buildout['develop-eggs-directory'] }}
+offline = true
+
+[slap-configuration]
+recipe = slapos.cookbook:slapconfiguration
+computer = ${slap-connection:computer-id}
+partition = ${slap-connection:partition-id}
+url = ${slap-connection:server-url}
+key = ${slap-connection:key-file}
+cert = ${slap-connection:cert-file}
+
+[switch-softwaretype]
+recipe = slapos.cookbook:switch-softwaretype
+default = dynamic-template-php:output
+
+[dynamic-template-php]
+recipe = slapos.recipe.template:jinja2
+url = {{ instance_php }}
+output = ${buildout:parts-directory}/${:_buildout_section_name_}/instance-php.cfg
+context =
+    key eggs_directory buildout:eggs-directory
+    key develop_eggs_directory buildout:develop-eggs-directory
+    section slap_connection slap-connection
+    key slapparameter_dict slap-configuration:configuration</code></pre>
+
+<h3>3.3. instance-php.cfg.in — Profil d'instance PHP</h3>
+
+<p>Ce fichier contient la logique réelle de l'instance : création des répertoires, génération du fichier PHP, lancement du serveur, publication des paramètres de connexion.</p>
+
+<pre><code>[buildout]
+parts =
+  directory
+  php-index
+  php-wrapper
+  publish-connection-parameter
+
+eggs-directory = {{ eggs_directory }}
+develop-eggs-directory = {{ develop_eggs_directory }}
+offline = true
+
+[slap-configuration]
+recipe = slapos.cookbook:slapconfiguration
+computer = ${slap-connection:computer-id}
+partition = ${slap-connection:partition-id}
+url = ${slap-connection:server-url}
+key = ${slap-connection:key-file}
+cert = ${slap-connection:cert-file}
+
+[directory]
+recipe = slapos.cookbook:mkdirectory
+home = ${buildout:directory}
+etc = ${:home}/etc
+var = ${:home}/var
+srv = ${:home}/srv
+tmp = ${:home}/tmp
+services = ${:etc}/service
+www = ${:srv}/www
+log = ${:var}/log
+
+[php-index]
+recipe = slapos.recipe.template
+inline = &lt;?php echo "Hello, SlapOS!";
+output = ${directory:www}/index.php
+
+[php-wrapper]
+recipe = slapos.cookbook:wrapper
+port = 8080
+ip = ${slap-configuration:ipv6-random}
+command-line = php -S [${:ip}]:${:port} -t ${directory:www}
+wrapper-path = ${directory:services}/php-server
+
+[publish-connection-parameter]
+recipe = slapos.cookbook:publish
+url = http://[${php-wrapper:ip}]:${php-wrapper:port}</code></pre>
+
+<hr>
+
+<h2>4. Processus de déploiement via Rapid.space</h2>
+
+<ol>
+    <li><strong>Création du Software Product</strong> — dans Project → Add Software Product, nommé "PHP App Validation".</li>
+    <li><strong>Ajout de la Software Release</strong> — URL du <code>software.cfg</code> sur GitHub (branche v3). Le champ <em>Instantiation Descriptor URL</em> pointe vers le fichier <code>software.cfg.json</code>.</li>
+    <li><strong>Allocation Supply</strong> — association du Software Release au nœud COMP-4313, avec un Software Type <code>default</code>. Validation via le bouton "Validate &amp; Supply".</li>
+    <li><strong>Build</strong> — le nœud télécharge le <code>software.cfg</code>, résout les dépendances du stack 1.0.263 et compile l'ensemble (ncurses, openssl, perl, python, slapos-cookbook, etc.). Durée : environ 30 à 40 minutes pour un build complet.</li>
+    <li><strong>Demande d'instance</strong> — réalisée via la commande <code>slapos request</code> en ligne de commande (le formulaire Rapid.space ne proposait pas le Software Type dans le dropdown).</li>
+    <li><strong>Instanciation</strong> — le nœud exécute le buildout dans la partition slappart10 : création des répertoires, génération du fichier PHP, création du wrapper de service, publication des paramètres de connexion.</li>
+</ol>
+
+<pre><code># Demande d'instance
+sudo slapos request 'PHP App v3' \
+  'https://raw.githubusercontent.com/Jamespot/hyperopenx-php-app-validation/v3/software.cfg' \
+  --node computer_guid=COMP-4313
+
+# Résultat
+Instance requested. State is : started.
+Connection parameters: {'url': 'http://[2401:5180:72::c]:8080'}
+
+# Vérification
+curl -s 'http://[2401:5180:72::c]:8080/index.php'
+Hello, SlapOS!</code></pre>
+
+<hr>
+
+<h2>5. Difficultés rencontrées et solutions</h2>
+
+<p>Le déploiement a nécessité plusieurs itérations avant d'aboutir. Chaque problème rencontré est documenté ci-dessous avec son diagnostic et sa résolution.</p>
+
+<h3>5.1. Incompatibilité de version du stack SlapOS</h3>
+
+<div class="piege">
+    <strong>Problème :</strong> les stacks 1.0.432 et 1.0.473 provoquent une <code>AssertionError</code> au bootstrap sur les nœuds SlapOS 1.14.0 (Python 3.7).
+</div>
+
+<p>Le nœud utilise Python 3.7.17 avec <code>zc.buildout 3.0.1+slapos007</code>. Les versions récentes du stack SlapOS attendent des versions de setuptools et de buildout incompatibles avec Python 3.7.</p>
+
+<div class="solution">
+    <strong>Solution :</strong> utiliser le stack <strong>1.0.263</strong>, qui est la version déjà en fonctionnement sur le nœud (utilisée par l'instance Galène). Une mise à jour des nœuds vers Ubuntu 22.04+ et Python 3.10+ serait nécessaire pour passer aux stacks récents.
+</div>
+
+<h3>5.2. Référence circulaire dans les substitutions Buildout</h3>
+
+<div class="piege">
+    <strong>Problème :</strong> <code>Error: Circular reference in substitutions</code> au moment de l'instanciation.
+</div>
+
+<p>Dans le fichier <code>instance.cfg.in</code>, les lignes suivantes créent une auto-référence :</p>
+
+<pre><code># INCORRECT — référence circulaire
+eggs-directory = ${buildout:eggs-directory}
+develop-eggs-directory = ${buildout:develop-eggs-directory}</code></pre>
+
+<p>Buildout tente de résoudre <code>${buildout:eggs-directory}</code> dans la section <code>[buildout]</code> elle-même, ce qui boucle indéfiniment. Dans le dépôt SlapOS officiel, ce problème ne se pose pas car les templates d'instance sont toujours rendus par Jinja2 avec des chemins absolus.</p>
+
+<div class="solution">
+    <strong>Solution :</strong> utiliser des variables Jinja2 renseignées au moment du build :
+<pre><code># CORRECT — chemin absolu via Jinja2
+eggs-directory = {{ buildout['eggs-directory'] }}
+develop-eggs-directory = {{ buildout['develop-eggs-directory'] }}</code></pre>
+    Le moteur Jinja2 remplace ces expressions par les chemins absolus (par exemple <code>/opt/slapgrid/4086c.../eggs</code>) avant que Buildout ne les interprète.
+</div>
+
+<h3>5.3. Section slap-configuration manquante dans le dispatcher</h3>
+
+<div class="piege">
+    <strong>Problème :</strong> <code>Error: The section to retrieve slap partition parameters must be named [slap-configuration]</code>.
+</div>
+
+<p>La recette <code>slapos.cookbook:switch-softwaretype</code> exige qu'une section <code>[slap-configuration]</code> soit définie dans le même fichier. Sans elle, le dispatcher ne peut pas récupérer les paramètres de la partition.</p>
+
+<div class="solution">
+    <strong>Solution :</strong> ajouter la section dans <code>instance.cfg.in</code> :
+<pre><code>[slap-configuration]
+recipe = slapos.cookbook:slapconfiguration
+computer = ${slap-connection:computer-id}
+partition = ${slap-connection:partition-id}
+url = ${slap-connection:server-url}
+key = ${slap-connection:key-file}
+cert = ${slap-connection:cert-file}</code></pre>
+</div>
+
+<h3>5.4. Résolution prématurée des variables Buildout dans les templates</h3>
+
+<div class="piege">
+    <strong>Problème :</strong> <code>Error: Referenced option does not exist: instance-php home</code>.
+</div>
+
+<p>Lorsque le dispatcher utilise <code>slapos.recipe.template</code> (sans Jinja2) pour rendre le profil d'instance PHP, Buildout tente de résoudre toutes les expressions <code>${...}</code> du template dans le contexte du dispatcher — y compris <code>${:home}</code>, <code>${directory:www}</code>, etc. qui n'existent que dans le contexte de l'instance.</p>
+
+<div class="solution">
+    <strong>Solution :</strong> utiliser <code>slapos.recipe.template:jinja2</code> dans le dispatcher. Ce moteur ne résout que les expressions <code>{{ }}</code> (Jinja2), et laisse les <code>${...}</code> (Buildout) intactes pour qu'elles soient résolues ultérieurement, lors de l'exécution du buildout d'instance.
+<pre><code>[dynamic-template-php]
+recipe = slapos.recipe.template:jinja2
+url = {{ instance_php }}
+output = ${buildout:parts-directory}/${:_buildout_section_name_}/instance-php.cfg
+context =
+    key eggs_directory buildout:eggs-directory
+    key develop_eggs_directory buildout:develop-eggs-directory</code></pre>
+</div>
+
+<h3>5.5. Recette plone.recipe.command absente des eggs d'instance</h3>
+
+<div class="piege">
+    <strong>Problème :</strong> <code>Error: We don't have a distribution for plone.recipe.command</code>.
+</div>
+
+<p>Le stack SlapOS 1.0.263 n'inclut pas <code>plone.recipe.command</code> dans ses eggs. Cette recette, utilisée dans les premières versions pour créer le fichier <code>index.php</code>, n'est pas disponible au moment de l'instanciation.</p>
+
+<div class="solution">
+    <strong>Solution :</strong> remplacer <code>plone.recipe.command</code> par <code>slapos.recipe.template</code> avec le paramètre <code>inline</code>, qui est toujours disponible :
+<pre><code># Au lieu de :
+[php-app]
+recipe = plone.recipe.command
+command = echo '&lt;?php echo "Hello, SlapOS!";' > ${directory:www}/index.php
+
+# Utiliser :
+[php-index]
+recipe = slapos.recipe.template
+inline = &lt;?php echo "Hello, SlapOS!";
+output = ${directory:www}/index.php</code></pre>
+</div>
+
+<h3>5.6. PHP absent du PATH sur le nœud cible</h3>
+
+<div class="piege">
+    <strong>Problème :</strong> le service <code>php-server</code> démarre puis s'arrête immédiatement. Le log indique <code>exec: php: not found</code>.
+</div>
+
+<p>Le wrapper <code>slapos.cookbook:wrapper</code> génère un script shell qui exécute <code>php -S ...</code>. Comme PHP n'est pas compilé par SlapOS (on utilise le PHP système), il doit être installé sur le nœud.</p>
+
+<div class="solution">
+    <strong>Solution :</strong> installer PHP CLI sur le nœud :
+<pre><code>sudo apt-get install -y php-cli</code></pre>
+    En production, il serait préférable de compiler PHP via le composant SlapOS (<code>component/php/buildout.cfg</code>) pour garantir la reproductibilité.
+</div>
+
+<h3>5.7. Software Type non visible dans le formulaire Rapid.space</h3>
+
+<div class="piege">
+    <strong>Problème :</strong> le dropdown "Software Type" du formulaire "Request Instance" reste vide, empêchant la création d'instance via l'interface web.
+</div>
+
+<p>Malgré l'ajout d'un fichier <code>software.cfg.json</code>, d'un Software Type <code>default</code> dans le Software Product, et d'un <code>switch-softwaretype</code> dans le profil d'instance, le formulaire Rapid.space ne propose toujours pas le type dans le dropdown.</p>
+
+<p>Les Software Products officiels (Galène, repman, etc.) fonctionnent car leurs types sont pré-configurés dans le catalogue ERP5 du Master SlapOS. Pour un produit personnalisé hébergé sur GitHub, cette intégration automatique ne se fait pas.</p>
+
+<div class="solution">
+    <strong>Solution de contournement :</strong> utiliser la commande <code>slapos request</code> en ligne de commande pour demander l'instance, ce qui contourne le formulaire web :
+<pre><code>sudo slapos request 'PHP App v3' \
+  'https://raw.githubusercontent.com/.../v3/software.cfg' \
+  --node computer_guid=COMP-4313</code></pre>
+    Cela nécessite de configurer un client SlapOS sur le serveur via <code>slapos configure client</code> avec un token obtenu depuis le profil Rapid.space.
+</div>
+
+<hr>
+
+<h2>6. Commandes de référence</h2>
+
+<table>
+    <tr><th>Action</th><th>Commande</th></tr>
+    <tr><td>Compiler le logiciel</td><td><code>sudo slapos node software --all --verbose</code></td></tr>
+    <tr><td>Instancier</td><td><code>sudo slapos node instance --all --verbose</code></td></tr>
+    <tr><td>Suivre les logs de build</td><td><code>sudo tail -f /opt/slapos/log/slapos-node-software.log</code></td></tr>
+    <tr><td>État des services</td><td><code>sudo slapos node status</code></td></tr>
+    <tr><td>Démarrer un service</td><td><code>sudo slapos node supervisorctl -- start slappartX:service-on-watch</code></td></tr>
+    <tr><td>Demander une instance</td><td><code>sudo slapos request 'Nom' 'URL_software.cfg' --node computer_guid=COMP-XXXX</code></td></tr>
+    <tr><td>Configurer le client</td><td><code>sudo slapos configure client --master-url https://slap.vifib.com --token TOKEN</code></td></tr>
+    <tr><td>Vider le cache d'un build</td><td><code>sudo rm -rf /opt/slapgrid/HASH_DU_BUILD</code></td></tr>
+</table>
+
+<hr>
+
+<h2>7. Résultat</h2>
+
+<table>
+    <tr><th>Étape</th><th>Résultat</th></tr>
+    <tr><td>Build du Software Release (stack 1.0.263)</td><td class="ok">OK</td></tr>
+    <tr><td>Installation de slapos-cookbook</td><td class="ok">OK</td></tr>
+    <tr><td>Instanciation dans slappart10</td><td class="ok">OK</td></tr>
+    <tr><td>Création des répertoires</td><td class="ok">OK</td></tr>
+    <tr><td>Génération du fichier index.php</td><td class="ok">OK</td></tr>
+    <tr><td>Création du wrapper php-server</td><td class="ok">OK</td></tr>
+    <tr><td>Publication des paramètres de connexion</td><td class="ok">OK</td></tr>
+    <tr><td>Service PHP en fonctionnement</td><td class="ok">OK — RUNNING</td></tr>
+    <tr><td>Réponse HTTP</td><td class="ok">OK — "Hello, SlapOS!" sur http://[2401:5180:72::c]:8080</td></tr>
+    <tr><td>Création d'instance via Rapid.space (UI)</td><td class="ko">Non résolu — contourné via CLI</td></tr>
+</table>
+
+<hr>
+
+<h2>8. Enseignements</h2>
+
+<h3>Règles à respecter pour un Software Release personnalisé</h3>
+
+<ol>
+    <li><strong>Toujours inclure <code>slapos-cookbook</code></strong> dans les parts du <code>software.cfg</code>. C'est l'egg qui fournit toutes les recettes d'instanciation.</li>
+    <li><strong>Utiliser Jinja2 pour les chemins</strong> dans les templates d'instance. Les expressions <code>${buildout:...}</code> dans la section <code>[buildout]</code> d'un template provoquent des références circulaires. Passer par <code>{{ variable }}</code> à la place.</li>
+    <li><strong>Définir <code>[slap-configuration]</code></strong> dans le dispatcher. La recette <code>switch-softwaretype</code> l'exige pour récupérer les paramètres de la partition.</li>
+    <li><strong>Séparer le dispatcher du profil d'instance</strong>. Le dispatcher (<code>instance.cfg.in</code>) ne contient que le <code>switch-softwaretype</code>. Le profil réel (<code>instance-php.cfg.in</code>) contient la logique métier. Le dispatcher rend le profil via <code>slapos.recipe.template:jinja2</code>.</li>
+    <li><strong>N'utiliser que les recettes disponibles dans le stack</strong>. Les recettes <code>slapos.cookbook:*</code> et <code>slapos.recipe.template</code> sont toujours présentes. Les recettes tierces comme <code>plone.recipe.command</code> ou <code>collective.recipe.template</code> doivent être explicitement déclarées dans les eggs du <code>software.cfg</code>.</li>
+    <li><strong>Vérifier la compatibilité du stack avec le nœud</strong>. Un nœud SlapOS 1.14.0 (Python 3.7) n'est compatible qu'avec les stacks jusqu'à ~1.0.263. Les versions plus récentes nécessitent une mise à jour du nœud.</li>
+</ol>
+
+<h3>Structure de référence d'un Software Release minimal</h3>
+
+<pre><code>mon-app/
+├── software.cfg           # Étend le stack, déclare slapos-cookbook,
+│                          # rend les templates via Jinja2
+├── instance.cfg.in        # Dispatcher : switch-softwaretype + slap-configuration
+│                          # Variables Jinja2 pour les chemins
+├── instance-app.cfg.in    # Profil d'instance : répertoires, services,
+│                          # paramètres publiés. Variables Jinja2 pour eggs-directory
+└── software.cfg.json      # Métadonnées (optionnel, pour Rapid.space)</code></pre>
+
+<footer>
+    Rapport rédigé le 1er avril 2026 dans le cadre du projet HyperOpenX (Jamespot).<br>
+    Déploiement réalisé sur COMP-4313 — SlapOS 1.14.0 — Stack 1.0.263.
+</footer>
+
+</body>
+</html>
